@@ -291,65 +291,97 @@ def tab_q4():
     side = st.radio("The lower-rated player has", ["White", "Black"], horizontal=True, key="q4_side")
     is_white = side == "White"
     metric_name = st.radio(
-        "Colour the tree by",
+        "Colour the boxes by",
         ["Score vs baseline (points)", "Upset rate: lower-rated player wins (%)"],
         horizontal=True, key="q4_metric")
     use_excess = metric_name.startswith("Score")
     col = "excess_score_pp" if use_excess else "upset_pct"
 
-    v = var.filter(pl.col("lower_is_white") == is_white).with_columns(
-        pl.when(pl.col("variation").is_null() | (pl.col("variation") == ""))
-          .then(pl.lit("(no variation)")).otherwise(pl.col("variation")).alias("variation"))
-    if v.height == 0:
+    f = fam.filter(pl.col("lower_is_white") == is_white)
+    if f.height == 0:
         st.warning("No openings with enough games for this choice.")
-    else:
-        pdf = v.select("family", "variation", "games", col).to_pandas()
-        pdf = pdf.rename(columns={col: "value"})
-        tree = px.sunburst(
-            pdf, path=["family", "variation"], values="games", color="value",
-            color_continuous_scale="RdBu" if use_excess else "YlOrRd",
-            color_continuous_midpoint=0 if use_excess else None)
-        tree.update_layout(height=700, margin=dict(t=30, b=10, l=10, r=10),
-                           coloraxis_colorbar=dict(title="points" if use_excess else "%"))
-        st.plotly_chart(tree)
+        return
+
+    # ---- 1. treemap of the 25 most played families
+    top = f.sort("games", descending=True).head(25).to_dicts()
+    vals = [r[col] for r in top]
+    marker = dict(colors=vals, colorscale="RdBu" if use_excess else "YlOrRd",
+                  colorbar=dict(title="points" if use_excess else "%"))
+    if use_excess:
+        lim = max(abs(x) for x in vals) or 1
+        marker.update(cmin=-lim, cmax=lim)
+    tm = go.Figure(go.Treemap(
+        labels=[r["family"] for r in top], parents=[""] * len(top),
+        values=[r["games"] for r in top], marker=marker,
+        text=[f"{v:+.1f}" if use_excess else f"{v:.1f}%" for v in vals],
+        texttemplate="%{label}<br>%{text}", textposition="middle center",
+        hovertemplate="%{label}<br>%{text}<br>%{value:,} games<extra></extra>"))
+    tm.update_layout(height=520, margin=dict(t=40, b=10, l=10, r=10),
+                     title=f"25 most played opening families (lower-rated player has {side})")
+    st.plotly_chart(tm)
     explain(
-        how=["Inner ring = opening family, outer ring = variation. Slice size = number of games "
-             "(only openings with 2,000+ games are shown).",
-             "Colour (blue to red, option 1): how the lower-rated player scored compared with other "
-             "games of the same speed, colour and rating gap. Red = better than baseline. "
+        how=["Each box is one opening family. A bigger box means more games.",
+             "Colour (option 1): how the lower-rated player scored compared with other games of the same "
+             "speed, colour and rating gap. Blue = better than baseline, red = worse. "
              "Option 2 shows the plain upset rate (share of games the lower-rated player won).",
-             "Family colours are averages of the variations shown."],
+             "Only the 25 most played families are shown."],
         found=["Openings differ by a few points: family effects range from about -3.6 to +3.9.",
                "The same family often flips sign when the lower-rated player changes colour, so most of the "
                "effect is about which colour the opening favours, not about helping weaker players."],
         careful=["Players choose their own openings, so this shows a link, not a cause.",
-                 "The highest cells are partly luck from comparing many openings (winner's curse).",
-                 "Baseline is the average opening, so read results as 'better or worse than an average opening'."])
+                 "Read results as 'better or worse than an average opening'.",
+                 "Winner's curse: the most extreme boxes are partly luck."])
 
+    # ---- 2. drill down: variations of one family
     st.markdown("---")
-    f = fam.filter(pl.col("lower_is_white") == is_white).sort("excess_score_pp")
-    if f.height:
-        rows = f.to_dicts()
-        bar = go.Figure(go.Bar(
-            x=[r["excess_score_pp"] for r in rows], y=[r["family"] for r in rows], orientation="h",
+    fams = [r["family"] for r in f.sort("games", descending=True).to_dicts()]
+    pick = st.selectbox("Choose a family to see its variations", fams, key="q4_family_pick")
+    v = (var.filter((pl.col("lower_is_white") == is_white) & (pl.col("family") == pick))
+         .with_columns(pl.when(pl.col("variation").is_null() | (pl.col("variation") == ""))
+                       .then(pl.lit("(no variation)")).otherwise(pl.col("variation")).alias("variation"))
+         .sort("excess_score_pp"))
+    if v.height == 0:
+        st.info("This family has no variation with 2,000+ games for this colour.")
+    else:
+        rows = v.to_dicts()
+        vb = go.Figure(go.Bar(
+            x=[r["excess_score_pp"] for r in rows], y=[r["variation"] for r in rows], orientation="h",
             marker_color=["#C0392B" if r["significant"] else "#B0B0B0" for r in rows],
             error_x=dict(type="data", array=[r["ci_score"] for r in rows]),
-            customdata=[[r["games"], r["upset_pct"]] for r in rows],
-            hovertemplate="%{y}<br>%{x:+.2f} points<br>%{customdata[0]:,} games, "
-                          "upset rate %{customdata[1]:.1f}%<extra></extra>"))
-        bar.add_vline(x=0, line_color="#333", line_width=1)
-        bar.update_layout(template="plotly_white", height=max(450, 22 * len(rows) + 120),
-                          title=f"Opening families, lower-rated player has {side} "
-                                "(red = clear after correcting for many comparisons)",
-                          xaxis_title="Score vs baseline (percentage points)",
-                          margin=dict(t=70, b=50, l=220))
-        st.plotly_chart(bar)
+            customdata=[[r["games"]] for r in rows],
+            hovertemplate="%{y}<br>%{x:+.2f} points<br>%{customdata[0]:,} games<extra></extra>"))
+        vb.add_vline(x=0, line_color="#333", line_width=1)
+        vb.update_layout(template="plotly_white", height=max(300, 40 * len(rows) + 120),
+                         title=f"{pick}: variations (lower-rated player has {side})",
+                         xaxis_title="Score vs baseline (percentage points)",
+                         margin=dict(t=60, b=50, l=200))
+        st.plotly_chart(vb)
+        st.caption("Red bars are clearly different from zero even after correcting for many comparisons. "
+                   "Grey bars could be luck. Lines are 95% intervals.")
+
+    # ---- 3. all families, ranked
+    st.markdown("---")
+    rows = f.sort("excess_score_pp").to_dicts()
+    bar = go.Figure(go.Bar(
+        x=[r["excess_score_pp"] for r in rows], y=[r["family"] for r in rows], orientation="h",
+        marker_color=["#C0392B" if r["significant"] else "#B0B0B0" for r in rows],
+        error_x=dict(type="data", array=[r["ci_score"] for r in rows]),
+        customdata=[[r["games"], r["upset_pct"]] for r in rows],
+        hovertemplate="%{y}<br>%{x:+.2f} points<br>%{customdata[0]:,} games, "
+                      "upset rate %{customdata[1]:.1f}%<extra></extra>"))
+    bar.add_vline(x=0, line_color="#333", line_width=1)
+    bar.update_layout(template="plotly_white", height=max(450, 22 * len(rows) + 120),
+                      title=f"All opening families, lower-rated player has {side} "
+                            "(red = clear after correcting for many comparisons)",
+                      xaxis_title="Score vs baseline (percentage points)",
+                      margin=dict(t=70, b=50, l=220))
+    st.plotly_chart(bar)
     explain(
-        how=["Each bar is one opening family. Bar to the right = the lower-rated player scored better "
+        how=["Each bar is one opening family. A bar to the right means the lower-rated player scored better "
              "than baseline. Thin lines are 95% intervals.",
              "Red bars stay clearly different from 0 even after correcting for looking at many openings."],
         found=["Some families are clearly different, but the effects are small (a few points)."],
-        careful=["Same cautions as the tree. Observational data only."])
+        careful=["Same cautions as above. Observational data only."])
 
 
 # ------------------------------------------------------------------ Q5
