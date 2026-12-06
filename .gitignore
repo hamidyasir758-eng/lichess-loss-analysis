@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+data/raw/
+data/interim/
+data/processed_test/
+data/processed/games/
+data/processed/moves/
+data/processed/moves_features/
+data/processed/clean_games.parquet
+data/processed/player_games.parquet
+data/processed/upset_games.parquet
