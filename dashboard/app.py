@@ -242,7 +242,9 @@ def tab_q3():
     st.markdown("---")
     cap = st.radio("Players with at most this many games", [50, 100, 200], index=1,
                    horizontal=True, key="q3_cap")
-    base = diffs.filter((pl.col("measure") == "ex") & pl.col("variant").str.starts_with("base"))
+    
+    prefix = {50: "cap 50", 100: "base", 200: "cap 200"}[cap]
+    base = diffs.filter((pl.col("measure") == "ex") & pl.col("variant").str.starts_with(prefix))
     wi = within.filter(pl.col("cap") == cap)
     f2 = go.Figure()
     for label, df, color in (("Between players (vs rating prediction)", base, "#7F7F7F"),
